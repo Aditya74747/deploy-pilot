@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; color: #1c2430; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+  label { display: grid; font-size: 14px; }
+  input, button { font: inherit; padding: 8px 10px; border: 1px solid #b8c1cc; border-radius: 6px; }
+  button { background: #1f5fbf; color: #fff; border: 0; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e1e6ec; }
+  #message { min-height: 1.5em; margin: 14px 0; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Shop</h1>
+<form id="form">
+  <label>Item <input id="item" value="my apples" required maxlength="50"></label>
+  <label>Quantity <input id="quantity" type="number" min="1" max="1000" value="12" required></label>
+  <button>Order</button>
+</form>
+<p id="message" role="status"></p>
+<h2>Latest orders</h2>
+<table><thead><tr><th>No.</th><th>Item</th><th>Saved quantity</th><th>Saved by</th></tr></thead><tbody id="orders"></tbody></table>
+<button id="refresh" style="margin-top:12px">Refresh</button>
+<script>
+const $ = id => document.getElementById(id);
+function row(order) {
+  const tr = document.createElement("tr");
+  for (const value of [order.id, order.item, order.quantity, order.written_by]) {
+    tr.appendChild(document.createElement("td")).textContent = value;
+  }
+  return tr;
+}
+async function refresh() {
+  const response = await fetch("/orders");
+  if (response.ok) $("orders").replaceChildren(...(await response.json()).map(row));
+}
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  const response = await fetch("/orders", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item: $("item").value, quantity: Number($("quantity").value) }),
+  });
+  if (!response.ok) { $("message").textContent = `Error ${response.status}`; return; }
+  const order = await response.json();
+  $("message").textContent = `Order ${order.id}: ${order.quantity} × ${order.item} accepted by ${order.version}`;
+  // Read the order back, to show what was really saved
+  const saved = await fetch(`/orders/${order.id}`);
+  if (saved.ok) $("message").textContent += `, saved quantity: ${(await saved.json()).quantity}`;
+  refresh();
+};
+$("refresh").onclick = refresh;
+refresh();
+</script>
+</body>
+</html>

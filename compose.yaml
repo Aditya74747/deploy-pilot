@@ -1,0 +1,179 @@
+name: deploypilot
+
+# Shared by all versions of the shop. Compose ignores top-level keys starting with x-.
+x-shop: &shop
+  build: ./shop
+  image: ${IMAGE_PREFIX:-ghcr.io/aditya74747/deploypilot}-shop:${IMAGE_TAG:-1.0.0}
+  restart: unless-stopped
+  networks: [shop, data]
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-shop-environment: &shop-environment
+  DATABASE_URL: postgresql://shop:${DB_PASSWORD:-shop}@db:5432/shop
+
+services:
+  # ---------- The shop: the system that gets new versions ----------
+  proxy:
+    image: traefik:v3.6.25
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.metrics.address=:8082
+      # The routing comes from our control service, so Traefik needs no access to the Docker socket
+      - --providers.http.endpoint=http://control:8000/traefik
+      - --providers.http.pollInterval=2s
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entryPoint=metrics
+      - --metrics.prometheus.buckets=0.05,0.1,0.25,0.5,1,2.5
+      - --api.insecure=true
+    ports:
+      - "8000:80"
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    networks: [shop, control, metrics]
+    depends_on:
+      control:
+        condition: service_healthy
+
+  shop-v1-0:
+    <<: *shop
+    environment:
+      <<: *shop-environment
+      SHOP_VERSION: v1.0
+    deploy:
+      replicas: 2
+
+  shop-v2-0:
+    <<: *shop
+    environment:
+      <<: *shop-environment
+      SHOP_VERSION: v2.0
+      SHOP_BUG: cartons   # answers "success", but saves wrong quantities
+
+  shop-v2-1:
+    <<: *shop
+    environment:
+      <<: *shop-environment
+      SHOP_VERSION: v2.1
+      SHOP_BUG: slow
+
+  shop-v2-2:
+    <<: *shop
+    environment:
+      <<: *shop-environment
+      SHOP_VERSION: v2.2
+
+  db:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-shop}
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "shop"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+    networks: [data]
+
+  # Simulated customers
+  loadgen:
+    build: ./loadgen
+    image: ${IMAGE_PREFIX:-ghcr.io/aditya74747/deploypilot}-loadgen:${IMAGE_TAG:-1.0.0}
+    init: true
+    environment:
+      SHOP_URL: http://proxy
+      REQUESTS_PER_SECOND: 20
+    restart: unless-stopped
+    networks: [shop]
+    depends_on: [proxy]
+
+  # ---------- DeployPilot ----------
+  control:
+    build: ./control
+    image: ${IMAGE_PREFIX:-ghcr.io/aditya74747/deploypilot}-control:${IMAGE_TAG:-1.0.0}
+    environment:
+      NATS_URL: nats://nats:4222
+      CANARY_PERCENT: ${CANARY_PERCENT:-10}
+    ports:
+      - "127.0.0.1:3000:8000"
+    volumes:
+      - control-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [shop, control]
+    depends_on:
+      nats:
+        condition: service_healthy
+
+  agent:
+    build: ./agent
+    image: ${IMAGE_PREFIX:-ghcr.io/aditya74747/deploypilot}-agent:${IMAGE_TAG:-1.0.0}
+    init: true
+    environment:
+      NATS_URL: nats://nats:4222
+      TOOLS_URL: http://tools:8000
+      # Without a model, the agent uses a fixed checklist instead of AI. See .env.example
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+    extra_hosts:
+      - host.docker.internal:host-gateway   # to reach Ollama on your own machine
+    restart: unless-stopped
+    # No network in common with the control service, which changes the traffic
+    networks: [agent]
+    depends_on:
+      nats:
+        condition: service_healthy
+      tools:
+        condition: service_started
+
+  tools:
+    build: ./tools
+    image: ${IMAGE_PREFIX:-ghcr.io/aditya74747/deploypilot}-tools:${IMAGE_TAG:-1.0.0}
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      VERSIONS: v1.0,v2.0,v2.1,v2.2
+    restart: unless-stopped
+    networks: [agent, metrics, shop]
+
+  nats:
+    image: nats:2.14.10-alpine
+    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8222/healthz"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+    networks: [control, agent]   # the only thing both sides can reach
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+    networks: [metrics]
+
+networks:
+  shop:      # customers, proxy, shop versions
+  data:      # only the shop reaches the database
+  control:   # control service, Traefik and NATS
+  metrics:   # Prometheus
+  agent:     # agent, its tools and NATS
+
+volumes:
+  db-data:
+  control-data:
+  nats-data:

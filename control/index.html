@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeployPilot</title>
+<style>
+  :root { --ink: #18222f; --soft: #5a6776; --line: #d9e0e7; --blue: #1f5fbf; --orange: #b85a00; --green: #1b7a43; --red: #b3261e; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: #f4f6f8; margin: 0; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 16px 60px; }
+  h1 { margin: 0; } h2 { font-size: 18px; margin: 0 0 12px; }
+  .sub { color: var(--soft); margin: 0 0 20px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  .bar { display: flex; height: 44px; border-radius: 8px; overflow: hidden; color: #fff; font-weight: 600; }
+  .bar div { display: flex; align-items: center; justify-content: center; white-space: nowrap; padding: 0 8px; }
+  .stable { background: var(--blue); } .candidate { background: var(--orange); min-width: 110px; }
+  .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; }
+  button { font: inherit; padding: 8px 14px; border-radius: 7px; border: 1px solid #b8c1cc; background: #fff; color: var(--ink); cursor: pointer; }
+  button.main { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button:focus-visible { outline: 3px solid #9cc0f5; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .verdict { border-left: 5px solid var(--soft); padding: 4px 14px; }
+  .verdict.promote { border-color: var(--green); } .verdict.rollback { border-color: var(--red); } .verdict.hold { border-color: var(--orange); }
+  .verdict strong { font-size: 19px; } .verdict p { margin: 4px 0 0; }
+  details { border-top: 1px solid var(--line); padding: 7px 0; } summary { cursor: pointer; }
+  pre { background: #f4f6f8; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 13px; margin: 8px 0 0; }
+  .soft { color: var(--soft); } #error { color: var(--red); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DeployPilot</h1>
+  <p class="sub">The agent checks new versions. You decide.</p>
+  <p id="error" role="alert"></p>
+  <div id="app"></div>
+</main>
+<script>
+const STEPS = { wait: "Waited for traffic", compare_metrics: "Compared errors and speed", compare_orders: "Compared saved orders", place_test_orders: "Placed test orders" };
+const ADVICE = { promote: "Promote", rollback: "Roll back", hold: "Hold: you need to look" };
+const OFFLINE = "The control service does not answer.";
+const unfolded = new Set();  // the steps the user has opened
+const errorBox = document.getElementById("error");
+
+// Builds an element. Text is always set as text, never as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(child => child !== null));
+  return node;
+}
+
+async function post(path, body = {}) {
+  errorBox.textContent = "";
+  try {
+    const response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-DeployPilot": "1" }, body: JSON.stringify(body),
+    });
+    if (!response.ok) errorBox.textContent = (await response.json()).detail;
+  } catch { errorBox.textContent = OFFLINE; }
+  refresh();
+}
+
+function trafficView(state) {
+  const share = state.release ? state.canary_percent : 0;
+  const part = (className, version, percent) => {
+    const node = el("div", { className, textContent: `${version}: ${percent}%` });
+    node.style.flex = percent;
+    return node;
+  };
+  return el("section", {}, el("h2", { textContent: "Customer traffic" }),
+    el("div", { className: "bar" }, part("stable", state.stable, 100 - share),
+      share ? part("candidate", state.release.candidate, share) : null));
+}
+
+function candidatesView(state) {
+  const rows = Object.entries(state.candidates).filter(([version]) => version !== state.stable).map(([version, notes]) =>
+    el("div", { className: "row" },
+      el("span", {}, el("strong", { textContent: version }), ` ${notes}`),
+      el("button", { className: "main", textContent: `Start ${version}`, onclick: () => post("/api/releases", { candidate: version }) })));
+  return el("section", {}, el("h2", { textContent: "Release a new version" }), ...rows);
+}
+
+function stepView(event, key) {
+  if (event.type === "started") {
+    return el("p", { className: "soft", textContent: `Agent started (${event.brain})` + (event.attempt > 1 ? `, attempt ${event.attempt}` : "") });
+  }
+  if (event.type !== "step") return null;
+  const args = Object.keys(event.args).length ? `Input: ${JSON.stringify(event.args)}\n` : "";
+  const box = el("details", { open: unfolded.has(key) },
+    el("summary", { textContent: STEPS[event.tool] || event.tool }),
+    el("pre", { textContent: args + JSON.stringify(event.result, null, 1) }));
+  box.ontoggle = () => box.open ? unfolded.add(key) : unfolded.delete(key);
+  return box;
+}
+
+function releaseView(state) {
+  const { id, run, candidate, events, verdict } = state.release;
+  const advice = verdict && verdict.decision;
+  const decide = action => {
+    if (action === "promote" && advice !== "promote" &&
+        !confirm(`Send 100% of the traffic to ${candidate}? The agent does not recommend this.`)) return;
+    post(`/api/releases/${id}/decision`, { action });
+  };
+  const button = (action, text) => el("button", {
+    className: advice === action ? "main" : "",
+    textContent: (advice === action ? "Approve: " : "") + text,
+    onclick: () => decide(action),
+  });
+  const result = verdict
+    ? el("div", { className: `verdict ${advice}` }, el("strong", { textContent: `Recommendation: ${ADVICE[advice]}` }), el("p", { textContent: verdict.reason }))
+    : el("p", { textContent: events.length ? "The agent is investigating…" : "Waiting for the agent…" });
+  return [
+    el("section", {}, el("h2", { textContent: `Is ${candidate} safe?` }), result,
+      el("div", { className: "buttons" },
+        button("rollback", `roll back to ${state.stable}`),
+        button("promote", `promote ${candidate}`),
+        verdict ? button("check_again", "check again") : null)),
+    el("section", {}, el("h2", { textContent: "What the agent did" }), ...events.map((event, i) => stepView(event, `${id}-${run}-${i}`))),
+  ];
+}
+
+function historyView(state) {
+  if (!state.history.length && state.stable === "v1.0") return null;
+  const rows = state.history.map(entry => el("div", { className: "row" },
+    el("span", { textContent: `${entry.candidate}: ${entry.action === "promote" ? "promoted" : "rolled back"}` }),
+    el("span", { className: "soft", textContent: `advice: ${entry.advice}, ${new Date(entry.time * 1000).toLocaleTimeString()}` })));
+  return el("section", {}, el("h2", { textContent: "History" }), ...rows,
+    el("div", { className: "buttons" }, el("button", { textContent: "Reset demo to v1.0", onclick: () => post("/api/reset") })));
+}
+
+let last = "";
+async function refresh() {
+  try {
+    const text = await (await fetch("/api/state")).text();
+    if (errorBox.textContent === OFFLINE) errorBox.textContent = "";
+    if (text === last) return;  // nothing new, do not redraw
+    const state = JSON.parse(text);
+    last = text;
+    const views = [trafficView(state), ...(state.release ? releaseView(state) : [candidatesView(state)]), historyView(state)];
+    document.getElementById("app").replaceChildren(...views.filter(Boolean));
+  } catch { errorBox.textContent = OFFLINE; }
+}
+setInterval(refresh, 1000);
+refresh();
+</script>
+</body>
+</html>
