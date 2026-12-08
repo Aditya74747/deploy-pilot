@@ -42,7 +42,7 @@ Stop it with `docker compose down` (add `-v` to delete the data too).
 
 | Try this | What you see |
 |---|---|
-| `docker compose stop agent`, start a release, then `docker compose start agent` | The check waits in the queue and is not lost |
+| `docker compose stop agent`, start a release, then `docker compose start agent` | The check waits in the queue (up to 24 hours) until the agent is back |
 | `docker compose kill agent` during a check, then `docker compose start agent` | NATS delivers the check again ("attempt 2") |
 | `docker compose stop control` | Customers notice nothing, Traefik keeps its last routing |
 | `docker compose kill shop-v2-0` while it gets traffic | One or two errors, then v1.0 takes over |
@@ -81,7 +81,7 @@ Every service has its own folder with its own `Dockerfile`:
 
 ## Open source technologies, and what they add
 
-- **NATS JetStream** (CNCF): queue between control and agent. A check takes up to two minutes, so nobody should wait for it on an open connection. If the agent crashes, the check is delivered again.
+- **NATS JetStream** (CNCF): queue between control and agent. A check takes up to two minutes, so nobody should wait for it on an open connection. If the agent crashes, the check is delivered again, up to three attempts in total.
 - **Prometheus** (CNCF): collects requests, errors and response times per version from Traefik.
 - **Traefik**: load balancer. Splits the traffic 90/10 and only uses healthy instances.
 - **PostgreSQL**: keeps the state, so shop instances can be added, killed and replaced.
