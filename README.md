@@ -4,6 +4,8 @@
 
 PVL project for Modern Distributed Systems, HFT Stuttgart, winter semester 2026/27.
 
+**Team:** Aditya Ghatage, Ayesha Siddikha Shaikh, Harsha Vardhan Jammigumpula, Pranav Dhummansure
+
 ## What it does
 
 A new version of a small online shop can answer every request with "success" and still save wrong data. Normal error alerts do not see that.
